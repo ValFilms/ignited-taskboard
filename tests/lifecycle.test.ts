@@ -37,7 +37,9 @@ test('complete lifecycle: intake, onboarding, footage, revision, approval, campa
   act(0,{type:'update',taskId:updates[0].id,value:'Results shared with client'},now+403*hour);assert.equal(s.tasks.at(-1)!.status,'done');
   tick(s,now+486*hour);updates=s.tasks.filter(t=>t.kind==='update');assert.equal(updates.length,2);
   act(1,{type:'close'},now+487*hour);assert.equal(client().stage,'Closed');assert(s.tasks.every(t=>t.status==='done'&&!t.dueAt));
-  const count=s.notifications.length;tick(s,now+1000*hour);assert.equal(s.notifications.length,count);assert.equal(s.tasks.length,5);assert(s.events.length>=17);
+  const notices=new Set(s.notifications.map(n=>n.id));tick(s,now+1000*hour);
+  assert(s.notifications.every(n=>notices.has(n.id)));assert.equal(s.tasks.length,2);
+  assert(s.tasks.every(t=>t.kind==='update'));assert(s.events.length>=17);assert.equal(client().stage,'Closed');
 });
 for(const type of ['profile','owner','check','onboard','raw','launchCheck','launch','continue','close','reassign','member'])for(const index of [2,3])test(`${type} rejects ${index===2?'editor':'campaign'} owner privileges`,()=>{
   const s=demoState(),before=structuredClone(s);assert.throws(()=>transition(s,s.members[index],{type,clientId:'demo-5',taskId:'edit-1',value:'owner',key:checklist[0],member:{id:'test',name:'Test',role:'manager'}},now),/Owners only/);assert.deepEqual(s,before);

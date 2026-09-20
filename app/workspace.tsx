@@ -60,6 +60,7 @@ import GuidedCoach from "./guided-coach";
 import { practiceId, practiceState, practiceAction, tourSteps, actionMilestones } from "../lib/guided-tour";
 import { parseDriveLink } from "../lib/drive-link";
 import { tasksForView } from "../lib/task-views";
+import { cleanupCompletedTasks } from "../lib/task-retention";
 const serverConfigured =
   !!process.env.NEXT_PUBLIC_SUPABASE_URL &&
   !!process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
@@ -322,7 +323,7 @@ export default function Workspace({practiceMember,onPracticeFinish,onPracticeExi
     changes.current++;
     setError("");
     try {
-      const next = configured ? await api("/api/workspace", a) : practiceMember ? practiceAction(all,me,a) : transition(all, me, a);
+      const next = configured ? await api("/api/workspace", a) : practiceMember ? practiceAction(all,me,a) : cleanupCompletedTasks(transition(all, me, a));
       if (actor === currentUser.current) { changes.current++; setAll(next); }
       if(practiceMember)setTourEvents(old=>[...old,...actionMilestones(a,me)]);
       setValue("");
@@ -1035,6 +1036,7 @@ export default function Workspace({practiceMember,onPracticeFinish,onPracticeExi
                   <button data-tour={`filter-${id}`} key={id} aria-pressed={taskFilter === id} onClick={() => setTaskFilter(id)}>{label}</button>)}
               </div>
               {taskFilter === "archive" && <div className="archive-heading"><p>Deleted tasks are saved here with their details and comments. Task assigners and workspace owners can restore them.</p><label className="archive-search"><Search size={18}/><input aria-label="Search archived tasks" placeholder="Search archived tasks" value={archiveQuery} onChange={e => setArchiveQuery(e.target.value)}/></label></div>}
+              {taskFilter === "completed" && <div className="archive-heading"><p>Completed tasks and their comments are permanently deleted after 30 days. Cleanup runs automatically, including when the app is closed. Move a task to Archive to keep it.</p></div>}
               <BulkTasks key={`${userId}:${taskFilter}`} tasks={workTasks} me={me} act={act} render={taskCard} />
               {!workTasks.length && (
                 <div className="empty">

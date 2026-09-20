@@ -158,6 +158,46 @@ their comments stay readable. Workflow restoration checks the current client ste
 to avoid duplicate work. If someone changes a task while its edit form is open,
 the app asks you to review the newer details before saving.
 
+### Automatic cleanup of Completed
+
+Tasks in **My work → Completed** are permanently removed after 30 elapsed days
+from completion, including their comments, attachment references, task notices
+and queued notifications. Active tasks, tasks awaiting approval and everything
+in **Archive** are excluded. Move a completed task to Archive if it must be kept.
+Reopening cancels its countdown; completing it again starts a new 30 days.
+Restoring a completed task from Archive also grants 30 new days. Editing a task
+or commenting on it does not extend its countdown. The task details show the
+earliest deletion time.
+
+All completion paths now record `completedAt`. Older completed tasks without a
+usable completion date get a one-time 30-day window from the first cleanup;
+their creation date is never treated as a completion date. Existing tasks with
+a known completion date at least 30 days ago are eligible on the first run.
+
+`vercel.json` schedules `/api/cron/completed-tasks` daily at 04:00 UTC, using the
+existing production `CRON_SECRET`. It runs only after production deployment and
+does not require an open browser. The exact invocation time can vary; deletion
+happens on a cleanup run at or after the cutoff. Normal authenticated refreshes
+and the existing reminder cron also run cleanup. This separate daily job does
+not replace the external five-minute reminder scheduler. See
+[Vercel cron setup](https://vercel.com/docs/cron-jobs/quickstart).
+
+Cleanup uses the normal database version checks and retries, rechecking each
+task's latest status so concurrent reopen/archive operations are preserved.
+Client stages, activity history, client files, team chat and direct messages
+remain. A minimal client completion marker prevents cleared Closebot handoffs
+from being recreated by pipeline corrections. Private chat attachment objects
+are not deleted from storage, but their removed task comments can no longer
+issue download links. Raw footage and external Drive files are untouched.
+This is permanent task removal, not Archive: restoring an older app version
+does not restore deleted task data.
+
+Release checks: confirm the production cron is enabled after go-live and inspect
+its executions for successful responses. Preview uses fictional data and never
+runs the production schedule. Test clock boundaries, concurrent updates and
+repeat runs with `tests/task-retention.test.ts` and `tests/api.test.ts`; do not
+invoke production cleanup just to test it on real client data.
+
 ## Move work forward or back
 
 Val (the ad approver) can open a client and use **Move pipeline → Move back,
@@ -180,7 +220,8 @@ new refilm uploads add to the footage history.
 
 Use **Mark complete / Reopen task** for custom team tasks. For workflow tasks,
 **Open client workflow → Move pipeline** starts fresh work at the chosen stage
-while preserving completed history. Changes are recorded in client activity and
+while preserving client activity history. Completed tasks follow the 30-day cleanup
+rule. Changes are recorded in client activity and
 notified to affected teammates. Stale forms must be reopened. These controls do
 not move or stop ads in Facebook, change GHL, bill a client, or alter Drive files.
 No database migration or server configuration is required.

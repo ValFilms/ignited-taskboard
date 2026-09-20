@@ -7,6 +7,7 @@ import * as files from '../app/api/files/route';
 import * as login from '../app/api/login/route';
 import * as form from '../app/api/form/route';
 import * as cron from '../app/api/cron/route';
+import * as completedCleanup from '../app/api/cron/completed-tasks/route';
 
 // Exercise actual handlers and the Supabase SDK against an isolated transport.
 test('API regression with isolated Supabase transport', async t => {
@@ -189,6 +190,50 @@ test('API regression with isolated Supabase transport', async t => {
     await t.test('new intake notifies both owners only once',async()=>{
       reset(); for(let i=0;i<2;i++) assert.equal((await form.POST(req({...payload,historical:false},'test-form'))).status,200);
       assert.equal(state.notifications.filter(n=>n.clientId===state.clients.at(-1)!.id).length,2);
+    });
+    const addExpiredTask = () => {
+      const old = new Date(Date.now() - 31 * 86400000).toISOString();
+      state.tasks.push({id:'expired',clientId:'',kind:'custom',title:'Expired task',createdBy:'owner',assignee:'john',
+        status:'done',createdAt:old,completedAt:old,dueAt:null,cycle:0});
+    };
+    await t.test('daily cleanup rejects missing and wrong secrets without writing', async()=>{
+      reset(); addExpiredTask();
+      for(const token of ['', 'wrong', 'owner', 'john']) assert.equal((await completedCleanup.GET(req(undefined,token))).status,401);
+      delete process.env.CRON_SECRET;
+      assert.equal((await completedCleanup.GET(req(undefined,'test-cron'))).status,401);
+      assert.equal(writes,0); assert(state.tasks.some(t=>t.id==='expired'));
+      process.env.CRON_SECRET='test-cron';
+    });
+    await t.test('daily cleanup persists deletions and does not generate reminders, even with nobody signed in', async()=>{
+      reset(); addExpiredTask();
+      state.clients[7].nextUpdate=new Date(Date.now()-1000).toISOString();
+      const clients=structuredClone(state.clients), notices=structuredClone(state.notifications);
+      const response=await completedCleanup.GET(req(undefined,'test-cron'));
+      assert.equal(response.status,200); assert.equal(response.headers.get('cache-control'),'no-store');
+      assert.equal(writes,1); assert(!state.tasks.some(t=>t.id==='expired'));
+      assert(!state.tasks.some(t=>t.kind==='update')); assert.deepEqual(state.clients,clients); assert.deepEqual(state.notifications,notices);
+      assert.equal((await completedCleanup.GET(req(undefined,'test-cron'))).status,200); assert.equal(writes,1);
+    });
+    for(const change of ['reopen','archive']) await t.test('cleanup rechecks concurrently '+change+'d tasks before saving', async()=>{
+      reset(); addExpiredTask(); conflicts=1;
+      onConflict=()=>{const task=state.tasks.find(t=>t.id==='expired')!;
+        if(change==='reopen'){task.status='open';delete task.completedAt;} else task.archivedAt=new Date().toISOString();};
+      assert.equal((await completedCleanup.GET(req(undefined,'test-cron'))).status,200);
+      const task=state.tasks.find(t=>t.id==='expired')!; assert(task);
+      if(change==='reopen') assert.equal(task.status,'open'); else assert(task.archivedAt);
+      assert.equal(writes,1); assert.equal(state.clients[0].offer,'Concurrent change');
+    });
+    await t.test('cleanup save exhaustion reports failure and preserves expired tasks', async()=>{
+      reset(); addExpiredTask(); conflicts=5;
+      assert.equal((await completedCleanup.GET(req(undefined,'test-cron'))).status,500);
+      assert.equal(writes,5); assert(state.tasks.some(t=>t.id==='expired'));
+    });
+    await t.test('authenticated refresh and existing reminder cron also run retention', async()=>{
+      for(const refresh of [true,false]) {
+        reset(); addExpiredTask();
+        const response=refresh ? await workspace.POST(req({type:'refresh'})) : await cron.GET(req(undefined,'test-cron'));
+        assert.equal(response.status,200); assert(!state.tasks.some(t=>t.id==='expired')); assert(writes>0);
+      }
     });
     await t.test('cron requires explicit configured secret',async()=>{
       reset();assert.equal((await cron.GET(req(undefined,'wrong'))).status,401);assert.equal((await cron.GET(req(undefined,'test-cron'))).status,200);delete process.env.CRON_SECRET;assert.equal((await cron.GET(req(undefined,'test-cron'))).status,401);

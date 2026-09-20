@@ -80,8 +80,9 @@ tasks; other corrections preserve manual custom tasks. Old stage/task alerts are
 marked read and queued deliveries removed; chat alerts remain. Trial reminder
 keys include the pipeline correction revision so a new trial can be reminded.
 Affected assignees and other owners receive a correction notice; destination work
-receives its assignment notice. Source videos, comments, completed tasks and
-activity remain saved. Raw refilm uploads append rather than discard prior files.
+receives its assignment notice. Source videos and activity remain saved. Archived
+comments stay saved; non-archived completed tasks and their comments follow the
+30-day retention rule. Raw refilm uploads append rather than discard prior files.
 No external campaign, payment, Drive, or intake operation is performed.
 
 The Active stage displays one summary card with the number of matching clients,
@@ -124,7 +125,7 @@ owner, or the client owner for scheduled tasks. Receiving a task does not grant
 editing/deletion rights. All permissions are checked by the server.
 
 Delete moves a task into **My work → Archive** after confirmation. Optional archive
-metadata stays with the original task; nothing is permanently erased. Archived
+metadata stays with the original task; this manual action does not permanently erase it. Archived
 tasks keep their original status, deadline, assignment and comments, but leave
 active/completed lists, approval queues and task counts. Their reminders and pending
 task notifications stop. Comments remain readable under the same visibility rules
@@ -137,6 +138,27 @@ cannot resume archived open work. Archiving a recurring progress update skips th
 occurrence; a future scheduled occurrence can still appear, without immediately
 recreating the deleted task. A completed task restores as completed. Original
 overdue deadlines remain overdue after restoration and can then be edited.
+
+Completed retention is separate from Archive: only non-archived tasks whose
+status is `done` are permanently cleared after 30 elapsed days. Record completion
+time for custom/bulk tasks, approvals, campaign completion, progress updates and
+tasks closed with a client. Closing a client preserves existing completion times.
+For legacy tasks without a valid completion time, persist a one-time
+`retentionStartedAt` at the first cleanup rather than infer age from creation.
+Reopening clears the countdown, recompletion starts it again, and restoring
+completed work from Archive grants a fresh 30 days. Ordinary edits and comments
+never extend retention. Archive, open work and review work do not expire.
+
+Cleanup removes the task record, task-thread messages/attachment references,
+associated notices and their queued pushes atomically under workspace version
+checks. It retains client activity, stages, files, team/direct chat and the
+minimal completed Closebot handoff marker required to prevent duplicate work.
+Actual chat storage objects are not deleted. A daily authenticated Vercel cron
+at `/api/cron/completed-tasks` runs retention only; normal `tick` calls also run
+it. Cron failures return non-success status, and retries re-evaluate current
+task state so concurrent reopen/archive changes win. Tasks are removed on the
+next cleanup after the threshold, not necessarily at an exact clock time.
+Version rollback restores application code, not permanently removed task data.
 
 Edit/delete/restore requests include the task snapshot version. A concurrent task
 change rejects the stale action instead of overwriting the newer work, including
@@ -211,7 +233,7 @@ The Google Form is authoritative. GHL remains the separate sales system; Closebo
 
 Without Supabase public configuration, a clearly labeled demo uses fictional data held in memory for one browser session. Role switching is available only in that demo. No uploads, email, push or live sync are simulated as successful. With Supabase configured, the app requires sign-in and the demo disappears. Production activation requires the SQL schema, private bucket, registered team Auth users, environment secrets and verified scheduler/form setup. Web Push additionally requires VAPID sender configuration and each device's permission/subscription. Email and automatic Drive folder sync are future work. No public signup or automatic team invitations.
 
-The version-one durable store uses a single JSON workspace record with optimistic version checks and retry to prevent lost updates. Appropriate for a small internal team, not an unbounded CRM. Notifications/activity are retained; archive/retention policy and normalized tables are future scale work.
+The version-one durable store uses a single JSON workspace record with optimistic version checks and retry to prevent lost updates. Appropriate for a small internal team, not an unbounded CRM. Completed-task retention also removes related notices and task discussions; other notifications/activity and Archive remain retained. Broader retention policies and normalized tables are future scale work.
 
 Voice memos can be sent without message text. The fictional demo sends audio locally
 within the current browser session, including playback after switching preview roles;

@@ -7,6 +7,7 @@ import Dialog from "./dialog";
 import type { ChatFiles } from "./chat-media";
 import ClientTaskForm from "./client-task-form";
 import { Conversation } from "./team-chat";
+import { completedTaskDeletionAt } from "../lib/task-retention";
 
 function localDeadline(value: string | null) {
   if (!value) return "";
@@ -34,6 +35,7 @@ export default function TeamTask({ state, me, task, taskId, clientId = "", assig
   };
   const name = (id?: string) => state.members.find(m => m.id === id)?.name || "Team member";
   const manageable = !!task && canManageTask(task, me);
+  const deletionAt = task ? completedTaskDeletionAt(task) : null;
   const changed = !!editing && !!task && taskVersion(editing) !== taskVersion(task);
   const editForm = (snapshot: Task) => <form key={taskVersion(snapshot)} onSubmit={e => {
     e.preventDefault(); const data = new FormData(e.currentTarget), due = String(data.get("dueAt") || "");
@@ -66,7 +68,7 @@ export default function TeamTask({ state, me, task, taskId, clientId = "", assig
   </form>;
   return <Dialog title={editing ? "Edit task" : deleting ? "Delete task" : task?.archivedAt ? "Archived task" : taskId ? "Task details" : "New task"} onClose={onClose}>
     {failed && <p className="error" role="alert">{error || "Could not save. Check your connection and the latest task details, then try again."}</p>}
-    {taskId && !task ? <p role="status">This task is no longer available to your account. It may have been reassigned.</p> : task ? <>
+    {taskId && !task ? <p role="status">This task is no longer available to your account. It may have been reassigned or automatically cleared after 30 days in Completed.</p> : task ? <>
       {editing && manageable && !task.archivedAt ? editForm(editing) : deleting && manageable && !task.archivedAt ? <div className="archive-confirm">
         <Trash2 size={28} /><h3 className="task-title">Move “{task.title}” to Archive?</h3>
         <p>It will leave active task lists and its reminders will stop. Its details and comments stay saved, and you can restore it from Archive.</p>
@@ -80,8 +82,12 @@ export default function TeamTask({ state, me, task, taskId, clientId = "", assig
         <p>Assigned to: <strong>{name(task.assignee)}</strong></p>
         <p>Due: {task.dueAt ? new Date(task.dueAt).toLocaleString() : "No deadline"}</p>
         {task.completedAt && <p>Completed: {new Date(task.completedAt).toLocaleString()}</p>}
+        {!task.archivedAt && task.status === "done" && <p className="muted">{deletionAt
+          ? `Automatically deleted on or after ${new Date(deletionAt).toLocaleString()}, including its comments.`
+          : "The 30-day cleanup countdown starts with the next sync."} Move it to Archive to keep it.</p>}
         {task.updatedAt && <p className="muted">Last changed by {name(task.updatedBy)} · {new Date(task.updatedAt).toLocaleString()}</p>}
         {task.archivedAt ? <div className="archive-note"><Archive size={20}/><div><strong>Saved in Archive</strong><p>Deleted by {name(task.archivedBy)} on {new Date(task.archivedAt).toLocaleString()}. Restoring keeps the original status and deadline.</p>
+          {task.status === "done" && <p>Restoring gives this task another 30 days in Completed.</p>}
           {manageable && <button className="primary" disabled={busy} onClick={() => void run({type: "restoreTask", taskId: task.id, taskVersion: taskVersion(task)}, true)}><RotateCcw size={17}/>{busy ? "Restoring…" : "Restore task"}</button>}
           {!manageable && <p className="muted">The task assigner or a workspace owner can restore it.</p>}
         </div></div> : <>
@@ -91,7 +97,7 @@ export default function TeamTask({ state, me, task, taskId, clientId = "", assig
             {busy ? "Saving…" : task.status === "done" ? "Reopen task" : "Mark complete"}
           </button>}
           {task.kind !== "custom" && onOpenClient && <button className="primary" disabled={busy} onClick={() => onOpenClient(task.clientId)}>Open client workflow</button>}
-          {task.kind !== "custom" && me.role === "approver" && <p className="muted">To move this video work forward or back, open the client workflow and use Move pipeline. Your completed task and comments stay in history.</p>}
+          {task.kind !== "custom" && me.role === "approver" && <p className="muted">To move this video work forward or back, open the client workflow and use Move pipeline. Client activity stays in history; completed tasks and their comments are cleared after 30 days.</p>}
         </>}
         <h3>Task comments</h3>
         <p className="muted">Visible to owners, the assignee, and the task creator.</p>

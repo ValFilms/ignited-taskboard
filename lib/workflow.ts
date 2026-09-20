@@ -1,6 +1,7 @@
 import { canReadMessage, sendMessage, type Message, type MessageInput } from "./messaging";
 import type { Device, Delivery } from "./push-state";
 import { parseDriveLink } from "./drive-link";
+import { cleanupCompletedTasks } from "./task-retention";
 export type Role = "approver" | "manager" | "editor" | "campaign";
 export type Stage =
   | "Onboarding"
@@ -22,6 +23,7 @@ export type Task = {
   createdBy?: string;
   campaignTaskId?: string;
   completedAt?: string;
+  retentionStartedAt?: string;
   archivedAt?: string;
   archivedBy?: string;
   updatedAt?: string;
@@ -49,6 +51,7 @@ export type Client = {
   offer: string;
   phone: string;
   closebot: string;
+  closebotCompletedAt?: string;
   driveUrl?: string;
   rawFiles: { path: string; name: string }[];
   launchCall: boolean;
@@ -113,7 +116,7 @@ export const canAssignTask = (t: Task, m: Member) => t.kind === "custom" ||
 // Only task changes invalidate an open edit form; new comments do not.
 export const taskVersion = (t: Task) => JSON.stringify([t.id, t.clientId, t.kind,
   t.title, t.notes || "", t.assignee, t.dueAt, t.status, t.createdAt, t.createdBy || "",
-  t.completedAt || "", t.cycle, t.archivedAt || "", t.revision || 0, t.category || ""]);
+  t.completedAt || "", t.cycle, t.archivedAt || "", t.revision || 0, t.category || "", t.retentionStartedAt || ""]);
 export const pipelineVersion = (s: State, c: Client) => JSON.stringify([
   c.stage, c.pipelineRevision || 0, c.owner, c.onboarding, c.rawFiles, c.driveUrl,
   c.launchCall, c.paymentConfirmed, c.launchedAt, c.trialEnd, c.nextUpdate, c.trialStartedAt, c.trialPaymentPending,
@@ -154,6 +157,7 @@ export function visibleState(s: State, m: Member): State {
               email: "",
               phone: "",
               closebot: "",
+              closebotCompletedAt: undefined,
               onboarding: {},
               paymentConfirmed: false,
               trialPaymentPending: undefined,
@@ -214,6 +218,7 @@ function assign(s: State, c: Client, kind: Task["kind"], now: number, createdBy 
   return t;
 }
 export function tick(s: State, now = Date.now()) {
+  cleanupCompletedTasks(s, now);
   for (const t of s.tasks) {
     if (t.archivedAt || t.status !== "open" || !t.dueAt) continue;
     const due = Date.parse(t.dueAt),
@@ -358,6 +363,8 @@ export function transition(
         }
       }
       delete t.archivedAt; delete t.archivedBy;
+      // Restoring completed work gives it a fresh window in Completed.
+      if (t.status === "done") t.retentionStartedAt = iso(now);
       t.cycle++;
     } else {
       assert(!t.archivedAt, "Restore this task from Archive before changing it");
@@ -447,6 +454,7 @@ export function transition(
         assert(task!.status === (complete ? "open" : "done"), complete ? "Task is already complete" : "Task is already open");
         task!.status = complete ? "done" : "open";
         task!.completedAt = complete ? iso(now) : undefined;
+        delete task!.retentionStartedAt;
         if (!complete) task!.cycle++;
         for (const id of new Set([task!.createdBy, task!.assignee])) {
           if (id && id !== m.id) notice(s, id, task!.clientId, `${m.name} ${complete ? "completed" : "reopened"}: ${task!.title}`, now, undefined, task!.id);
@@ -563,7 +571,7 @@ export function transition(
         nextTask.notes = a.reason!.trim();
       } else if (target === "Ready to launch") {
         // A correction may skip the campaign task UI; retain its normal notified handoff.
-        const existing = s.tasks.some(task => task.clientId === client.id && task.campaignTaskId && !task.archivedAt);
+        const existing = client.closebotCompletedAt || s.tasks.some(task => task.clientId === client.id && task.campaignTaskId && !task.archivedAt);
         if (!existing) {
           const candidates = s.members.filter(u => u.name.trim().split(/\s+/)[0].toLowerCase() === "yaniv");
           assert(candidates.length === 1, "Configure one team member named Yaniv before moving to Ready to launch.");
@@ -722,6 +730,7 @@ export function transition(
         "No edit awaiting review",
       );
       t!.status = "done";
+      t!.completedAt = iso(now);
       client.stage = "Campaign setup";
       assign(s, client, "campaign", now, m.id);
       break;
@@ -734,6 +743,7 @@ export function transition(
         "Campaign setup is not open",
       );
       t!.status = "done";
+      t!.completedAt = iso(now);
       t!.dueAt = null;
       client.stage = "Ready to launch";
       if (!s.tasks.some(task => task.campaignTaskId === t!.id)) {
@@ -799,6 +809,7 @@ export function transition(
       s.tasks
         .filter((t) => t.clientId === client.id && !t.archivedAt)
         .forEach((t) => {
+          if (t.status !== "done") t.completedAt = iso(now);
           t.status = "done";
           t.dueAt = null;
         });
@@ -808,6 +819,7 @@ export function transition(
       assert(t?.kind === "update" && t.status === "open", "Update is not open");
       assert(a.value?.trim(), "Record a short update summary");
       t!.status = "done";
+      t!.completedAt = iso(now);
       t!.dueAt = null;
       t!.notes = a.value;
       break;
