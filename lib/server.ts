@@ -21,14 +21,18 @@ export async function identity(req: Request) {
   if (error || !data.user) throw new Error("Sign in required");
   return data.user.id;
 }
+// The last workspace this server read or saved. Screens refresh every few seconds, so asking only
+// for a different version keeps an unchanged workspace from being downloaded each time. Every save
+// raises the version; manual database edits must raise it too.
+let latest: { source: string; version: number; json: string } | null = null;
 export async function readState() {
-  const db = admin();
-  const { data, error } = await db
-    .from("workspace")
-    .select("data,version")
-    .eq("id", 1)
-    .single();
-  if (error || !data) throw new Error("Workspace database is not initialized");
+  const source = process.env.NEXT_PUBLIC_SUPABASE_URL || "";
+  const known = latest?.source === source ? latest : null;
+  const query = admin().from("workspace").select("data,version").eq("id", 1);
+  const { data, error } = await (known ? query.neq("version", known.version) : query).maybeSingle();
+  if (error || (!data && !known)) throw new Error("Workspace database is not initialized");
+  if (!data) return { state: JSON.parse(known!.json) as State, version: known!.version };
+  latest = { source, version: data.version as number, json: JSON.stringify(data.data) };
   return { state: data.data as State, version: data.version as number };
 }
 export async function mutate(fn: (s: State) => State, deliverPush = true) {
@@ -38,7 +42,8 @@ export async function mutate(fn: (s: State) => State, deliverPush = true) {
     const notices = new Set(state.notifications.map(n => n.id));
     const next = fn(state);
     if (deliverPush && pushConfigured()) queueNotices(next, notices);
-    if (JSON.stringify(next) === before) { if (deliverPush) await dispatchPush(); return next; }
+    const saved = JSON.stringify(next);
+    if (saved === before) { if (deliverPush) await dispatchPush(); return next; }
     const { data, error } = await admin()
       .from("workspace")
       .update({ data: next, version: version + 1 })
@@ -46,6 +51,7 @@ export async function mutate(fn: (s: State) => State, deliverPush = true) {
       .eq("version", version)
       .select("version");
     if (error) throw new Error("Could not save changes");
+    if (data?.length) latest = { source: process.env.NEXT_PUBLIC_SUPABASE_URL || "", version: version + 1, json: saved };
     if (data?.length) { if (deliverPush) await dispatchPush(); return next; }
   }
   throw new Error("Workspace changed. Please retry.");
